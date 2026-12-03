@@ -24,6 +24,29 @@ const check = async (name, fn) => {
   }
 };
 
+// Read-only calls go over HTTP (CHAIN_STACK_HTTP_URL), like helpers/web3.js.
+// The websocket provider throws "connection not open on send()" when a call
+// is sent before it has connected, so it is only a fallback, and we wait for it.
+let web3Ready = null;
+const getConnectedWeb3 = () => {
+  if (!web3Ready) {
+    web3Ready = (async () => {
+      const Web3 = require("web3");
+      const url = process.env.CHAIN_STACK_HTTP_URL || process.env.CHAIN_STACK_SOCKET_URL;
+      if (!url) throw new Error("CHAIN_STACK_HTTP_URL is not set");
+      const web3 = new Web3(url);
+      if (/^wss?:/i.test(url)) {
+        for (let i = 0; i < 75 && !web3.currentProvider?.connected; i++) {
+          await new Promise((r) => setTimeout(r, 200));
+        }
+        if (!web3.currentProvider?.connected) throw new Error("could not connect to CHAIN_STACK_SOCKET_URL");
+      }
+      return web3;
+    })();
+  }
+  return web3Ready;
+};
+
 const run = async () => {
   if (!process.env.MONGO_DATABASE_BASE_URI) {
     console.error("MONGO_DATABASE_BASE_URI is not set");
@@ -103,8 +126,7 @@ const run = async () => {
   // ── On-chain (view calls only) ─────────────────────────────────────────────
   await check("Contract registration fee", async () => {
     const CONTRACT_DETAILS = require("../contract/contractInfo");
-    const { getWeb3 } = require("../contract/index");
-    const web3 = getWeb3();
+    const web3 = await getConnectedWeb3();
     const { abi, address } = CONTRACT_DETAILS.staking;
     const c = new web3.eth.Contract(abi, address);
     const fee = Number(web3.utils.fromWei(String(await c.methods.registerationFee().call()), "ether"));
@@ -132,8 +154,7 @@ const run = async () => {
   await check("Owner wallet balances", async () => {
     const { getAdminBlnc } = require("../helpers/web3");
     const { getOwnerWallet } = require("../services/systemWallet.service");
-    const { getWeb3 } = require("../contract/index");
-    const web3 = getWeb3();
+    const web3 = await getConnectedWeb3();
     const bw = Number(await getAdminBlnc());
     const owner = await getOwnerWallet().catch(() => ({ address: process.env.KGC_TOKENS_ADMIN_ADDRESS }));
     const bnb = Number(web3.utils.fromWei(String(await web3.eth.getBalance(owner.address || process.env.KGC_TOKENS_ADMIN_ADDRESS)), "ether"));
@@ -142,6 +163,10 @@ const run = async () => {
   });
 
   await mongoose.disconnect();
+  if (web3Ready) {
+    const w = await web3Ready.catch(() => null);
+    w?.currentProvider?.disconnect?.();
+  }
 
   const icon = { PASS: "✅", WARN: "⚠️ ", FAIL: "❌" };
   console.log("\nPlan V3 preflight\n");
