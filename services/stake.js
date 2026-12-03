@@ -9,6 +9,7 @@ const {
   SETTING,
   STAKE_TYPE,
   FAST_TRACK,
+  PLAN_V3,
 } = require("../config/constants");
 const fastTrack = require("./fastTrack");
 const socket = require("../helpers/sockets");
@@ -20,6 +21,13 @@ const { getSettingWithKey } = require("../helpers/setting");
 const createPaginator = require("../helpers/paginate");
 const {momentToAdd, momentFormated, momentToSubtract}=require('../helpers/moment')
 const create = async (payload, response) => {
+  // Plan V3: members stake from their own wallet, exactly the joining-stake
+  // amount, locked for life — first as their joining stake (right after the
+  // $5 registration), later as a restake once they reach the earning cap.
+  if (PLAN_V3.ENABLED) {
+    return createPlanV3Stake(payload, response);
+  }
+
   // ── 2X Fast-Track: every new stake must be exactly 5 BW ──────────────
   // The client sends `fiatAmount` (USD value typed by the user) alongside
   // `amount` (token quantity). Validate on fiatAmount when present so a
@@ -35,6 +43,7 @@ const create = async (payload, response) => {
   await Stake.deleteMany({
     userId: new ObjectId(payload.userId),
     status: "pending",
+    stakeType: { $ne: STAKE_TYPE.PLAN_V3_JOINING }, // never drop a joining stake
   });
   const { fiatAmount, ...stakePayload } = payload;
   const stake = await Stake.create({
@@ -48,6 +57,68 @@ const create = async (payload, response) => {
     response.data = stake;
     return response;
   }
+};
+
+const PLAN_V3_FAR_FUTURE = new Date("9999-12-31T00:00:00.000Z");
+
+const createPlanV3Stake = async (payload, response) => {
+  const fail = (message) => {
+    response.success = false;
+    response.message = message;
+    response.status = 400;
+    return response;
+  };
+  const userId = payload.userId;
+  if (!ObjectId.isValid(String(userId))) return fail("Invalid user.");
+
+  const { getPlanV3Config } = require("./planV3");
+  const { getCappingStatus } = require("./planV3Capping");
+  const config = await getPlanV3Config();
+  const cap = await getCappingStatus(userId, config);
+  if (!cap.needsJoiningStake && !cap.capped) {
+    return fail(`You can stake again after reaching your earning cap (${cap.remaining} BW left).`);
+  }
+  const stakeType = cap.needsJoiningStake ? STAKE_TYPE.PLAN_V3_JOINING : STAKE_TYPE.PLAN_V3_RESTAKE;
+
+  const requested = Number(payload.amount);
+  if (Math.abs(requested - config.joiningStake) > 0.000001) {
+    return fail(`Stake must be exactly ${config.joiningStake} BW.`);
+  }
+
+  const uid = new ObjectId(String(userId));
+  // A stake already sent and waiting for confirmation: do not start another.
+  const inFlight = await Stake.exists({
+    userId: uid,
+    stakeType,
+    status: DEFAULT_STATUS.PENDING,
+    transactionId: { $ne: null },
+  });
+  if (inFlight) return fail("Your stake is being confirmed. Please wait a few minutes.");
+
+  // Drop an earlier attempt that never reached the chain.
+  await Stake.deleteMany({ userId: uid, status: DEFAULT_STATUS.PENDING, stakeType, transactionId: null });
+  if (stakeType === STAKE_TYPE.PLAN_V3_JOINING) {
+    await require("./planV3Joining").ensureIndex(); // one joining stake per member
+  }
+  let stake;
+  try {
+    stake = await Stake.create({
+      userId,
+      amount: config.joiningStake,
+      stakeType,
+      status: DEFAULT_STATUS.PENDING,
+      lifetimeLocked: true,
+      endDate: PLAN_V3_FAR_FUTURE,
+    });
+  } catch (err) {
+    if (err?.code === 11000) return fail("Your stake is already being processed. Please wait a few minutes.");
+    throw err;
+  }
+  response.success = true;
+  response.message = "Stake added successfully";
+  response.status = 201;
+  response.data = stake;
+  return response;
 };
 
 const getStakeByPayload = async (req, response) => {
@@ -151,6 +222,38 @@ const handleStakeEvent = async (txHash) => {
   }).populate("userId");
   if (alreadyConfirmed) return alreadyConfirmed;
 
+  // Plan V3 joining stake / restake (sent from the member's own wallet):
+  // only counts if the chain shows that wallet staked at least the required
+  // amount. Otherwise it is rejected.
+  const pendingRestake = await Stake.findOne({
+    transactionId: transaction?._id,
+    stakeType: { $in: [STAKE_TYPE.PLAN_V3_RESTAKE, STAKE_TYPE.PLAN_V3_JOINING] },
+  }).populate("userId", "walletAddress");
+  if (pendingRestake) {
+    const check = await require("./planV3Capping")
+      .verifyRestakeTx(txHash, pendingRestake.userId?.walletAddress, pendingRestake.amount)
+      .catch((err) => ({ ok: false, retry: true, reason: err?.message }));
+    if (!check.ok && check.retry) {
+      // Not decided yet (no receipt / RPC error): leave it pending, the
+      // pending-stake cron calls this again.
+      await Transaction.updateOne({ _id: transaction._id }, { $set: { status: TRANSACTION_STATUS.PENDING } });
+      return null;
+    }
+    if (!check.ok) {
+      if (pendingRestake.stakeType === STAKE_TYPE.PLAN_V3_JOINING) {
+        // Remove it so the one-joining-stake-per-member index lets them try again.
+        await Stake.deleteOne({ _id: pendingRestake._id });
+      } else {
+        await Stake.updateOne({ _id: pendingRestake._id }, { $set: { status: DEFAULT_STATUS.FAILED } });
+      }
+      await require("../models/cronLogs.model")
+        .create({ title: "planV3StakeRejected", error: `stake ${pendingRestake._id} (${pendingRestake.stakeType}) of ${pendingRestake.userId?._id}: ${check.reason}` })
+        .catch(() => {});
+      console.warn(`handleStakeEvent: Plan V3 stake ${pendingRestake._id} rejected — ${check.reason}`);
+      return null;
+    }
+  }
+
   const stake = await Stake.findOneAndUpdate(
     { transactionId: transaction?._id },
     {
@@ -165,6 +268,16 @@ const handleStakeEvent = async (txHash) => {
   if (!stake) {
     console.warn(`handleStakeEvent: no stake found for transactionId=${transaction._id}`);
     return null;
+  }
+
+  if (stake.stakeType === STAKE_TYPE.PLAN_V3_JOINING) {
+    await require("./planV3Joining").onStakeConfirmed(stake).catch((err) =>
+      console.error("handleStakeEvent: Plan V3 joining status update failed:", err?.message)
+    );
+    // Sponsor gets reward days for this joining (one grant per joining stake).
+    await require("./planV3RewardDays").onJoiningStakeConfirmed(stake).catch((err) =>
+      console.error("handleStakeEvent: Plan V3 reward-day grant failed:", err?.message)
+    );
   }
 
   // ── Reset cappingEmailSentAt only — NOT lastCappingReachedAt.
@@ -207,7 +320,9 @@ const handleStakeEvent = async (txHash) => {
       fastTrack.hasQualifyingStake(referrerId),
     ]);
 
-    if (referrerActiveStake && !referrerCapping?.isCappingReached) {
+    if (PLAN_V3.ENABLED) {
+      // Plan V3: direct commission is switched off.
+    } else if (referrerActiveStake && !referrerCapping?.isCappingReached) {
       // Guard against duplicate instant_bonus for the same (upline user, stake).
       // This can happen if the blockchain event is delivered more than once or if
       // handleStakeEvent is retried after a partial failure.
@@ -293,14 +408,18 @@ const completeStake = async (req, response) => {
   const stakeRewardPerDay = settings[SETTING.STAKE_REWARD_PER_DAY];
   const stakeDurationUnit = settings[SETTING.STAKE_DURATION_UNIT];
 
+  const isPlanV3Stake = [STAKE_TYPE.PLAN_V3_RESTAKE, STAKE_TYPE.PLAN_V3_JOINING].includes(stake.stakeType);
   const updatedStake = await Stake.findOneAndUpdate(
     { _id: stakeId },
-    {
-      amount: fiatAmount,          // ensure stake.amount = USDT (reward cron base)
-      transactionId: transaction?._id,
-      endDate: momentToAdd(stakeDurationDays, stakeDurationUnit),
-      rewardPercentage: stakeRewardPerDay,
-    }
+    isPlanV3Stake
+      ? // Plan V3: amount is fixed and checked on-chain; the stake never expires.
+        { transactionId: transaction?._id }
+      : {
+          amount: fiatAmount,          // ensure stake.amount = USDT (reward cron base)
+          transactionId: transaction?._id,
+          endDate: momentToAdd(stakeDurationDays, stakeDurationUnit),
+          rewardPercentage: stakeRewardPerDay,
+        }
   );
 
   if (!updatedStake) {
@@ -352,7 +471,7 @@ const updateExpiredStakes = async () => {
   // const startOfToday = new Date(startDate.setUTCHours(0, 0, 0, 0));
   const currentDate = momentFormated();
   await Stake.updateMany(
-    { endDate: { $lte: currentDate } },
+    { endDate: { $lte: currentDate }, lifetimeLocked: { $ne: true } },
     { status: DEFAULT_STATUS.INACTIVE }
   );
 };

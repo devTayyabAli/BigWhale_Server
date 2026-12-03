@@ -2,7 +2,7 @@ const TeamMember = require("../models/teamMember.model");
 const mongoose = require("mongoose");
 const IncomeLevel = require("../models/incomeLevel.model");
 const Stake = require("../models/stake.model");
-const { DEFAULT_STATUS, OTHER_REWARD, SETTING, STAKE_TYPE } = require("../config/constants");
+const { DEFAULT_STATUS, OTHER_REWARD, SETTING, STAKE_TYPE, PLAN_V3 } = require("../config/constants");
 const { userAccountCreated } = require("./user");
 const { ObjectId } = require("mongoose").Types;
 const UserStakeReward = require("../models/userStakingReward.model");
@@ -1426,6 +1426,8 @@ const getStakeExpiry = async (userID) => {
 };
 
 const getMissingIncomeReward = async (incomingStakeRewards = [], date = '') => {
+  // Plan V3: level income is switched off.
+  if (PLAN_V3.ENABLED) return;
   try {
     let startOfDay = date;
     let stakeRewards = incomingStakeRewards;

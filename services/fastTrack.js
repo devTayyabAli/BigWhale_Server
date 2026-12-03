@@ -25,7 +25,7 @@ const UserRank      = require("../models/userRank.model");
 const Notification  = require("../models/notification.model");
 const socket        = require("../helpers/sockets");
 const { sendRankUpdationEmail } = require("../helpers/mail");
-const { DEFAULT_STATUS, STAKE_TYPE, FAST_TRACK } = require("../config/constants");
+const { DEFAULT_STATUS, STAKE_TYPE, FAST_TRACK, PLAN_V3 } = require("../config/constants");
 
 const HOUR_MS = 60 * 60 * 1000;
 
@@ -41,7 +41,9 @@ const loadRankThresholds = async () => {
   const ranks = await Rank.find({ starKey: { $gte: 1, $lte: 7 } })
     .select("starKey directTeam")
     .lean();
-  const values = FAST_TRACK.RANK_DIRECT_THRESHOLDS.map((fallback, idx) => {
+  // Plan V3 uses its own default targets (1, 6, 31, …) when a rank has none set.
+  const defaults = PLAN_V3.ENABLED ? PLAN_V3.RANK_DIRECT_THRESHOLDS : FAST_TRACK.RANK_DIRECT_THRESHOLDS;
+  const values = defaults.map((fallback, idx) => {
     const doc = ranks.find((r) => Number(r.starKey) === idx + 1);
     const n = Number(doc?.directTeam);
     return Number.isInteger(n) && n > 0 ? n : fallback;

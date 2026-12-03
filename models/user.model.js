@@ -251,7 +251,32 @@ const userSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
-
+    // ── Plan V3 joining stake (services/planV3Joining.js) ──────────────
+    // status: awaiting_stake → registered ($5); member must stake 50 BW from their own wallet
+    //         pending  → (old flow) server stake not confirmed yet
+    //         staked   → joining stake confirmed on-chain
+    //         underpaid→ registration fee did not cover the joining stake
+    //         failed   → on-chain stake failed too many times (admin)
+    planV3Joining: {
+      status: {
+        type: String,
+        enum: ["awaiting_stake", "pending", "staked", "underpaid", "failed", null],
+        default: null,
+      },
+      paidFee: { type: Number, default: null },      // USD read from the Register event
+      requiredFee: { type: Number, default: null },  // USD needed at registration time
+      stakeAmount: { type: Number, default: null },  // BW staked for this user
+      attempts: { type: Number, default: 0 },
+      lastError: { type: String, default: null },
+      updatedAt: { type: Date, default: null },
+    },
+    // Plan V3: balance the member had when Plan V3 went live. It stays
+    // visible but can never be withdrawn (scripts/planV3LockLegacyStakes.js).
+    legacyLockedBalance: {
+      income: { type: Number, default: 0 },  // withdrawable income at lock time
+      salary: { type: Number, default: 0 },  // unclaimed salary at lock time
+      at: { type: Date, default: null },
+    },
   },
   {
     timestamps: true,

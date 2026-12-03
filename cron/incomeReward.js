@@ -45,7 +45,7 @@ const referral         = require("../services/referral");
 const fastTrack        = require("../services/fastTrack");
 const helper           = require("../helpers/index");
 const { sendCronFailureEmail, sendCappingLimitEmail } = require("../helpers/mail");
-const { DEFAULT_STATUS, OTHER_REWARD }                = require("../config/constants");
+const { DEFAULT_STATUS, OTHER_REWARD, PLAN_V3 }       = require("../config/constants");
 const { momentToSubtract }                            = require("../helpers/moment");
 
 // ── Schedule ──────────────────────────────────────────────────────────────────
@@ -82,6 +82,8 @@ const saveIncomeRewardCron = cron.schedule(cronTiming, async () => {
 
 // ── Main orchestrator ─────────────────────────────────────────────────────────
 const saveIncomeLevelReward = async () => {
+  // Plan V3: level income is switched off.
+  if (PLAN_V3.ENABLED) return;
   const runStart = Date.now();
 
   // "Not processed since" threshold — users whose referralProcessedAt is

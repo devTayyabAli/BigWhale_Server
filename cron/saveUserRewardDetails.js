@@ -5,7 +5,7 @@ const cron = require("node-cron");
 const CronLog = require("../models/cronLogs.model");
 const { sendCronFailureEmail, sendCappingLimitEmail } = require("../helpers/mail");
 const referral = require("../services/referral");
-const {OTHER_REWARD} = require('../config/constants');
+const {OTHER_REWARD, PLAN_V3} = require('../config/constants');
 const socket = require("../helpers/sockets");
 
 let timeout;
@@ -20,6 +20,8 @@ const saveLeadershipBonusCron = cron.schedule("30 0 * * *", async () => {
 });
 
 const saveLeadershipBonusReward = async () => {
+  // Plan V3: leadership bonus is switched off.
+  if (PLAN_V3.ENABLED) return;
   try {
     let today = moment().subtract(1, "day").toDate();
     const startOfToday = new Date(today.setUTCHours(0, 0, 0, 0));

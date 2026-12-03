@@ -21,6 +21,8 @@ const supportRouter = require("./supportTickets");
 const bannerRouter = require("./admin/Banner");
 const ownerWalletRouter = require("./admin/ownerWallet");
 const fastTrackAdminRouter = require("./admin/fastTrack");
+const planV3AdminRouter = require("./admin/planV3");
+const planV3Router = require("./planV3");
 
 
 
@@ -47,6 +49,8 @@ router.use("/fundsTransfer", fundsTransferRouter);
 router.use("/kyc", kycRouter);
 router.use("/admin/owner-wallet", ownerWalletRouter);
 router.use("/admin/fast-track", fastTrackAdminRouter);
+router.use("/admin/plan-v3", planV3AdminRouter);
+router.use("/plan-v3", planV3Router);
 router.use("/admin/banner", bannerRouter);
 router.use("/admin", adminAuthRouter);
 router.use("/referral", referralRouter);

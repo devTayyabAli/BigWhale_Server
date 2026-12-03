@@ -34,7 +34,7 @@ const Stake           = require("../models/stake.model");
 const UserOtherReward = require("../models/userOtherReward.model");
 const UserStakeReward = require("../models/userStakingReward.model");
 const fastTrack       = require("./fastTrack");
-const { OTHER_REWARD, DEFAULT_STATUS, SETTING, STAKE_TYPE, FAST_TRACK } = require("../config/constants");
+const { OTHER_REWARD, DEFAULT_STATUS, SETTING, STAKE_TYPE, FAST_TRACK, PLAN_V3 } = require("../config/constants");
 const { getSettingsWithKeys } = require("../helpers/setting");
 
 /**
@@ -46,6 +46,11 @@ const { getSettingsWithKeys } = require("../helpers/setting");
  *     cappingAmount = 0 → never capped.
  */
 const isHolderEligible = async (holderId, cappingSettings) => {
+  // Plan V3: one earning cap (2000% by default) for reward days + salary.
+  if (PLAN_V3.ENABLED) {
+    const cap = await require("./planV3Capping").getCappingStatus(holderId);
+    return !cap.capped;
+  }
   const staked = await fastTrack.hasQualifyingStake(holderId);
   if (!staked) {
     console.log(`distributeSalaryRankReward: userId=${holderId} skipped — no qualifying stake.`);
@@ -107,14 +112,20 @@ const isHolderEligible = async (holderId, cappingSettings) => {
  *                                          before the 80/20 split.
  * @returns {Promise<{ distributed: number, unachieved: number, poolAmount: number, scale: number }>}
  */
-const distributeSalaryRankReward = async (totalWithdrawalAmount) => {
+const distributeSalaryRankReward = async (totalWithdrawalAmount, { poolAmount: poolOverride } = {}) => {
   const total = Number(totalWithdrawalAmount);
   if (!total || total <= 0) {
     return { distributed: 0, unachieved: 0, poolAmount: 0, scale: 1 };
   }
 
-  // The only money available for salaries: the retained fee.
-  const poolAmount = Number((total * (FAST_TRACK.SALARY_POOL_PERCENTAGE / 100)).toFixed(8));
+  // The only money available for salaries: the retained fee. Plan V3 passes
+  // the pool amount itself, because its share depends on the member's rank.
+  const poolAmount = Number.isFinite(Number(poolOverride))
+    ? Number(Number(poolOverride).toFixed(8))
+    : Number((total * (FAST_TRACK.SALARY_POOL_PERCENTAGE / 100)).toFixed(8));
+  if (!(poolAmount > 0)) {
+    return { distributed: 0, unachieved: 0, poolAmount: 0, scale: 1 };
+  }
 
   try {
     // ── 1. Load all salary ranks ordered by starKey ──────────────────────
@@ -179,21 +190,39 @@ const distributeSalaryRankReward = async (totalWithdrawalAmount) => {
     const rewardDocs = [];
     let totalDistributed = 0;
 
+    // Plan V3: never pay a holder past their earning cap (tracked across
+    // every rank slice they receive in this distribution).
+    const capRemaining = new Map();
+    if (PLAN_V3.ENABLED) {
+      const { getCappingStatus } = require("./planV3Capping");
+      const ids = [...new Set(achieved.flatMap((a) => a.holders.map(String)))];
+      for (const id of ids) capRemaining.set(id, (await getCappingStatus(id)).remaining);
+    }
+
     for (const a of achieved) {
       const rankPoolAmount = Number((a.nominal * scale).toFixed(8));
       const perUserAmount  = Number((rankPoolAmount / a.holders.length).toFixed(8));
       if (perUserAmount <= 0) continue;
 
+      let rankPaid = 0;
       for (const holderId of a.holders) {
+        let amount = perUserAmount;
+        if (PLAN_V3.ENABLED) {
+          const left = capRemaining.get(String(holderId)) || 0;
+          amount = Number(Math.min(amount, left).toFixed(8));
+          capRemaining.set(String(holderId), Number((left - amount).toFixed(8)));
+          if (amount <= 0) continue;
+        }
         rewardDocs.push({
           userId:           holderId,
           type:             OTHER_REWARD.SALARY_RANK,
-          amount:           String(perUserAmount),
+          amount:           String(amount),
           rankId:           a.rank._id,
           rewardPercentage: a.pct,
         });
+        rankPaid += amount;
       }
-      totalDistributed = Number((totalDistributed + perUserAmount * a.holders.length).toFixed(8));
+      totalDistributed = Number((totalDistributed + rankPaid).toFixed(8));
 
       console.log(
         `distributeSalaryRankReward: rank ${a.rank.starKey} (${a.pct}%${scale < 1 ? ` ×${scale.toFixed(4)}` : ""}) — ` +

@@ -68,10 +68,42 @@ const stakeSchema = new mongoose.Schema(
     type: Date,
     default: null,
   },
+  // ── Plan V3 ──────────────────────────────────────────────────────
+  // Stakes from before Plan V3 (2X / restake). They stay visible to the
+  // user but never earn again. `status` is deliberately NOT changed, so
+  // these stakes still count as confirmed directs for ranks.
+  isLegacyLocked: {
+    type: Boolean,
+    default: false,
+  },
+  legacyLockedAt: {
+    type: Date,
+    default: null,
+  },
+  // Plan V3 joining stake: locked for life, never expires, never unstaked.
+  lifetimeLocked: {
+    type: Boolean,
+    default: false,
+  },
+  // Set when the server starts the on-chain stake, so it is sent only once.
+  onChainRequestedAt: {
+    type: Date,
+    default: null,
+  },
 },
 { timestamps: true,
   // collection: 'stakes' 
 },
+);
+
+// Plan V3: at most one joining stake per member (built by services/planV3Joining.js).
+stakeSchema.index(
+  { userId: 1, stakeType: 1 },
+  {
+    unique: true,
+    name: "one_plan_v3_joining_stake_per_user",
+    partialFilterExpression: { stakeType: STAKE_TYPE.PLAN_V3_JOINING },
+  }
 );
 
 const Stake = mongoose.model("Stake", stakeSchema);

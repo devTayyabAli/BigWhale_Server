@@ -20,7 +20,7 @@ const withdrawalSchema = new mongoose.Schema({
   // "income" follows the 10 BW / 20% fee rules. "salary" is paid in full.
   kind: {
     type: String,
-    enum: ["income", "salary"],
+    enum: ["income", "salary", "plan_v3"],
     default: "income",
   },
   transactionId: {
@@ -48,6 +48,11 @@ const withdrawalSchema = new mongoose.Schema({
     default: 0,
   },
   restakeAmount: {
+    type: Number,
+    default: 0,
+  },
+  // Plan V3: part of grossAmount sent to the salary pool (grossAmount − amount).
+  salaryPoolAmount: {
     type: Number,
     default: 0,
   },

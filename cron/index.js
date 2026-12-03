@@ -11,6 +11,9 @@ const { addMissingStakeReward } = require("./addMissingStakeReward");
 const { deleteSameDayStakeReward } = require("./deleteSameDayStakeReward");
 const { saveIncomeRewardCron } = require("./incomeReward");
 const { fastTrackRankSyncCron } = require("./fastTrackRankSync");
+const { planV3JoiningStakeCron } = require("./planV3JoiningStake");
+const { planV3DailyRewardCron } = require("./planV3DailyReward");
+const { planV3WithdrawalReconcileCron } = require("./planV3WithdrawalReconcile");
 const startCronJobs = () => {
   calcuateStakingRewards.start();
   validateStakeExpiration.start();
@@ -36,6 +39,11 @@ const startCronJobs = () => {
   saveLeadershipBonusCron.start();
   addMissingStakeReward.start();
   saveIncomeRewardCron.start();
+
+  // Plan V3 (no-op while PLAN_V3 is off)
+  planV3JoiningStakeCron.start();
+  planV3DailyRewardCron.start();
+  planV3WithdrawalReconcileCron.start();
 };
 
 module.exports = startCronJobs;

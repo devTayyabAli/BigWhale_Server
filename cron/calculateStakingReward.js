@@ -22,7 +22,7 @@
 const cron               = require("node-cron");
 const services           = require("../services/index");
 const socket             = require("../helpers/sockets");
-const { SETTING, DEFAULT_STATUS, FAST_TRACK } = require("../config/constants");
+const { SETTING, DEFAULT_STATUS, FAST_TRACK, PLAN_V3 } = require("../config/constants");
 const fastTrack          = require("../services/fastTrack");
 const { getSettingWithKey } = require("../helpers/setting");
 const Stake              = require("../models/stake.model");
@@ -63,6 +63,9 @@ const calcuateStakingRewards = cron.schedule(cronTiming, async () => {
 
 // ── Core logic ────────────────────────────────────────────────────────────────
 const stakeRewardCron = async () => {
+  // Plan V3: no 2X payout and no daily % on any stake.
+  if (PLAN_V3.ENABLED) return;
+
   const runStart = Date.now();
   let processed = 0;
   let skipped   = 0;

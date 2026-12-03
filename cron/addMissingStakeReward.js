@@ -4,7 +4,7 @@ const User = require("../models/user.model");
 const UserStakeReward = require("../models/userStakingReward.model");
 const moment = require("moment-timezone");
 const { getSettingWithKey } = require("../helpers/setting");
-const { SETTING, STAKE_TYPE } = require("../config/constants");
+const { SETTING, STAKE_TYPE, PLAN_V3 } = require("../config/constants");
 const { getMissingIncomeReward } = require("../services/referral");
 const cronTiming = process.env.APP_ENV !== "production" ? "*/10 * * * *" : "45 0 * * *";
 
@@ -15,6 +15,8 @@ function addDays(date, days) {
 }
 
 const addMissingStakeReward = cron.schedule(cronTiming, async () => {
+  // Plan V3: stakes earn nothing, so there is nothing to backfill.
+  if (PLAN_V3.ENABLED) return;
   console.log("addMissingStakeReward-started");
   const users = await User.find({ status: "active" });
   try {

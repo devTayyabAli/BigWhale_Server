@@ -111,6 +111,12 @@ const SETTING = {
   OTP_EXPIRY_UNIT:"otp_expiry_unit",
   STAKE_DURATION_UNIT:"stake_duration_unit",
   STAKE_DURATION_EXPIRY:"stake_duration_expiry",
+  // Plan V3 — editable from the admin panel (Plan Settings page)
+  PLAN_JOINING_STAKE:"plan_joining_stake",
+  PLAN_DAILY_REWARD_PERCENTAGE:"plan_daily_reward_percentage",
+  PLAN_DAYS_PER_JOINING:"plan_days_per_joining",
+  PLAN_RANK_USER_PERCENTAGES:"plan_rank_user_percentages", // JSON array, Rank 1..7
+  PLAN_CAPPING_PERCENTAGE:"plan_capping_percentage",
 
 };
 
@@ -135,6 +141,8 @@ const CAPPING_PLAN_LABELS = {
 const STAKE_TYPE = {
   LEGACY: "legacy",
   FAST_TRACK_2X: "fast_track_2x",
+  PLAN_V3_JOINING: "plan_v3_joining", // 50 BW joining stake, locked for life
+  PLAN_V3_RESTAKE: "plan_v3_restake", // member's own 50 BW stake after hitting the cap, locked for life
 };
 
 /**
@@ -163,6 +171,56 @@ const FAST_TRACK = {
   // Marker stored in Withdrawal.payoutPercentage for server-paid (user gets 30%) withdrawals.
   SERVER_PAID_PAYOUT_PCT: 30,
 };
+
+/**
+ * BigWhale Plan V3 business rules.
+ *
+ * JOINING_STAKE, DAILY_REWARD_PERCENTAGE and DAYS_PER_JOINING are only the
+ * defaults: the admin can change them (read them via services/planV3.js).
+ *
+ * Switched by the env var PLAN_V3=true. While it is off (the default),
+ * the current Fast-Track plan keeps running unchanged.
+ *
+ *   • Joining: $5 registration fee + 50 BW stake, locked for life.
+ *   • Each new direct joining gives the sponsor 5 reward days.
+ *   • Each reward day pays 10 BW (20% of the new joiner's 50 BW stake).
+ *   • Reward days add up (2 joinings = 10 days); the daily reward stays 10 BW.
+ *   • No 2X, restake, direct commission or level income.
+ *   • Existing 2X / restake balances stay visible but locked (no rewards).
+ */
+const PLAN_V3 = {
+  ENABLED: process.env.PLAN_V3 === "true",
+  REGISTRATION_FEE: 5,             // USD
+  BW_USD_PRICE: 1,                 // joining stake is paid in USD at 1 BW = $1
+  FEE_TOLERANCE: 0.01,             // USD tolerance when checking the paid fee
+  JOINING_STAKE_MAX_ATTEMPTS: 5,   // on-chain stake retries before admin attention
+  JOINING_STAKE: 50,               // BW, locked for life
+  DAYS_PER_JOINING: 5,             // reward days added per new direct joining
+  DAILY_REWARD_PERCENTAGE: 20,     // % of the joiner's stake paid per reward day
+  LEGACY_MAX_REWARD_PER_JOINING: 10, // BW cap per new joining for existing users
+  // Earning cap: reward days + salary may reach this % of the member's staked
+  // BW (2000% of 50 BW = 1000 BW). Then earning stops until they stake again.
+  CAPPING_PERCENTAGE: 2000,
+  WITHDRAW_MIN_DIRECTS: 1,         // directs needed before any withdrawal
+  MIN_WITHDRAWAL: 1,               // BW, smallest withdrawal request
+  // Share of each withdrawal the member receives for Rank 1..7; the rest
+  // goes to the salary pool (Rank 1: 40% user / 60% salary … Rank 7: 100% / 0%).
+  RANK_USER_PERCENTAGES: [40, 50, 60, 70, 80, 90, 100],
+  WITHDRAWAL_KIND: "plan_v3",
+  // A send with no tx after this long is checked on-chain by the reconcile cron.
+  WITHDRAWAL_RECONCILE_MINUTES: 10,
+  // Direct-count targets for Rank 1..7 (also editable in admin via Rank.directTeam)
+  RANK_DIRECT_THRESHOLDS: [1, 6, 31, 156, 781, 3906, 19531],
+  // Safe ranges for the admin-editable values (services/planV3.js).
+  LIMITS: {
+    joiningStake:          { min: 1,   max: 10000, integer: false },
+    dailyRewardPercentage: { min: 0.1, max: 100,   integer: false },
+    daysPerJoining:        { min: 1,   max: 365,   integer: true  },
+    rankUserPercentage:    { min: 0,   max: 100,   integer: false },
+    cappingPercentage:     { min: 100, max: 100000, integer: true },
+  },
+};
+
 const EMAIL_SUBJECT = {
   REGISTER: "Account Verification",
   FORGOT_PASSWORD: "Password Reset Instructions",
@@ -217,4 +275,5 @@ module.exports = {
   CAPPING_PLAN_LABELS,
   STAKE_TYPE,
   FAST_TRACK,
+  PLAN_V3,
 }

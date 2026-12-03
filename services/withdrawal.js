@@ -15,6 +15,7 @@ const {
   SETTING,
   FAST_TRACK,
   STAKE_TYPE,
+  PLAN_V3,
 } = require("../config/constants.js");
 const fastTrack = require("./fastTrack");
 const CronLog = require("../models/cronLogs.model");
@@ -120,6 +121,12 @@ const createUnlocked = async (req, response) => {
     response.message = "User not found";
     response.status = 404;
     return response;
+  }
+
+  // Plan V3: the old withdrawal (with auto-restake) is closed; the new rules
+  // (1 direct, rank share to the member, rest to salary) apply instead.
+  if (PLAN_V3.ENABLED) {
+    return require("./planV3Withdrawal").createPlanV3Withdrawal(user, Number(amount), response);
   }
 
   // ── 2X Fast-Track Universal Withdrawal Validations ────────────────
@@ -517,7 +524,7 @@ const handleWithdrawalEvent = async (txHash) => {
       }
 
       // Reinvestment stake is ONLY done for legacy 50% withdrawals
-      if (payoutPct === 50) {
+      if (payoutPct === 50 && !PLAN_V3.ENABLED) {
         const originalContractAmount = withdrawal.amount * 2;
         const reinvestAmount = Number((originalContractAmount * 0.3).toFixed(8));
         if (reinvestAmount > 0) {
@@ -634,6 +641,7 @@ const calculateTotalWithdrawalAmount = async (_id) => {
       userId: _id,
       status: DEFAULT_STATUS.ACTIVE,
       payoutPercentage: 80,
+      kind: { $ne: PLAN_V3.WITHDRAWAL_KIND }, // Plan V3 withdrawals are counted separately
     }).lean(),
     Withdrawal.find({
       userId: _id,
@@ -660,6 +668,7 @@ const calculateTotalWithdrawalAmount = async (_id) => {
       userId: _id,
       status: DEFAULT_STATUS.ACTIVE,
       payoutPercentage: FAST_TRACK.SERVER_PAID_PAYOUT_PCT,
+      kind: { $ne: PLAN_V3.WITHDRAWAL_KIND },
     }).select("grossAmount").lean(),
   ]);
 
@@ -959,7 +968,9 @@ const withdrawSalary = async (req, response) => {
   }
 
   const totals = await calculateTotalWithdrawalAmount(new ObjectId(userId));
-  const available = Number(totals.salaryAvailable || 0);
+  // Plan V3: salary earned before the switch stays locked (user.legacyLockedBalance).
+  const lockedSalary = PLAN_V3.ENABLED ? Number(user.legacyLockedBalance?.salary || 0) : 0;
+  const available = Math.max(0, Number(totals.salaryAvailable || 0) - lockedSalary);
   const requested = Number(req.body.amount);
   if (!Number.isFinite(requested) || requested <= 0) {
     response.success = false;
@@ -1051,7 +1062,7 @@ const updatePartialWithdrawal = async (txHash) => {
 
       // Reinvestment stake for partial withdrawal is ONLY done for legacy 50% withdrawals
       const payoutPct = partialWithdrawal.withdrawalId?.payoutPercentage ?? 80;
-      if (payoutPct === 50) {
+      if (payoutPct === 50 && !PLAN_V3.ENABLED) {
         const originalPartialAmount = partialWithdrawal.amount;
         const reinvestAmount = Number((originalPartialAmount * 0.3).toFixed(8));
         if (reinvestAmount > 0) {
@@ -1078,6 +1089,8 @@ const getPendingWithdrawals = async () => {
       status: "pending",
       createdAt: { $lt: ninetySecondsAgo },
       transactionId: { $ne: null },
+      // Plan V3 withdrawals are confirmed by services/planV3Withdrawal.js.
+      kind: { $ne: PLAN_V3.WITHDRAWAL_KIND },
     }
     //  }
   ).populate("transactionId");

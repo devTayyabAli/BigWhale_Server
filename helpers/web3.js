@@ -24,7 +24,7 @@ const transferFunds = async (
   amount,
   userId,
   partialWithdrawalAmountId,
-  { deductNetworkFee = true } = {}
+  { deductNetworkFee = true, onTransaction } = {}
 ) => {
   if (!toAddress) throw new Error("toAddress is required");
   try {
@@ -90,10 +90,14 @@ const transferFunds = async (
           fiatAmount: UDCToDeduct,
           cryptoAmount: tranferAmount,
         });
-        await PartialWithdrawals.findOneAndUpdate(
-          { _id: partialWithdrawalAmountId },
-          { transactionId: tx?._id }
-        );
+        if (partialWithdrawalAmountId) {
+          await PartialWithdrawals.findOneAndUpdate(
+            { _id: partialWithdrawalAmountId },
+            { transactionId: tx?._id }
+          );
+        }
+        // Plan V3 withdrawals link the tx to their own Withdrawal record.
+        if (typeof onTransaction === "function") await onTransaction(tx);
         // return txHash;
       });
     return receipt;

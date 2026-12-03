@@ -37,6 +37,13 @@ const { getSettingWithKey } = require("../helpers/setting");
       } catch (err) {
         console.error("handleRegisterEvent: sponsor 2X sync failed:", err?.message);
       }
+      // Plan V3: check the paid fee and stake the joining stake. Never blocks
+      // registration; the planV3JoiningStake cron retries anything left pending.
+      try {
+        await require("./planV3Joining").onRegistrationConfirmed(user, txHash);
+      } catch (err) {
+        console.error("handleRegisterEvent: Plan V3 joining stake failed:", err?.message);
+      }
       socket.io.to(`${user?._id}`).emit(CONTRACT_EVENTS.REGISTER, {});
       const otpCode = Math.floor(100000 + Math.random() * 900000);
       await sendVerifyEmailOTP(user?.email, otpCode, user?.userName);
