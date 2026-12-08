@@ -8,9 +8,9 @@
  *    sponsor and one for the new member themself. The new member can only
  *    withdraw after their own first direct (planV3Withdrawal). Values come
  *    from the admin Plan Settings at that moment and are stored on the grant.
- *  • A sponsor who joined before Plan V3 gets at most
- *    LEGACY_MAX_REWARD_PER_JOINING (10 BW) per joining: the daily amount is
- *    capped at that value and the days cut so the total stays within it.
+ *  • Every sponsor gets the full days, including members who joined before
+ *    Plan V3 (the old 10 BW cap for them was dropped on 2026-12-08;
+ *    scripts/planV3UpgradeLegacyGrants.js tops up grants made under it).
  *  • Grants are paid one reward day per calendar day, oldest grant first.
  *    Two joinings give 10 days in a row; the daily amount does not double.
  *  • A grant starts paying the calendar day after the joining.
@@ -115,10 +115,11 @@ const onJoiningStakeConfirmed = async (stake) => {
   // The new member's own days (a new member is never a legacy member).
   const self = await give(joiner._id, "self", false);
 
+  // Client rule (2026-12-08): every sponsor, old or new, gets the full days.
   let sponsor = null;
   if (joiner.referredBy) {
-    const s = await User.findById(joiner.referredBy).select("_id legacyLockedBalance").lean();
-    if (s) sponsor = await give(s._id, "sponsor", Boolean(s.legacyLockedBalance?.at));
+    const s = await User.findById(joiner.referredBy).select("_id").lean();
+    if (s) sponsor = await give(s._id, "sponsor", false);
   }
   return { self, sponsor };
 };
