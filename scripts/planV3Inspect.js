@@ -10,6 +10,9 @@ const Stake = require("../models/stake.model");
 const Rank = require("../models/rank.model");
 const Grant = require("../models/planV3RewardGrant.model");
 const Payout = require("../models/planV3RewardPayout.model");
+const Withdrawal = require("../models/withdrawal.model");
+const CronLog = require("../models/cronLogs.model");
+const { getWithdrawalInfo } = require("../services/planV3Withdrawal");
 const { getRewardDaysSummary } = require("../services/planV3RewardDays");
 const { getCappingStatus } = require("../services/planV3Capping");
 const { PLAN_V3 } = require("../config/constants");
@@ -74,6 +77,17 @@ const run = async () => {
 
   console.log("\nReward days summary:", await getRewardDaysSummary(user._id).catch((e) => `ERROR ${e.message}`));
   console.log("Capping:", await getCappingStatus(user._id).catch((e) => `ERROR ${e.message}`));
+
+  const ws = await Withdrawal.find({ userId: user._id }).sort({ createdAt: -1 }).limit(5).populate("transactionId").lean();
+  console.log("\nLast withdrawals:");
+  for (const w of ws) {
+    console.log(`  ${w.createdAt?.toISOString()} kind=${w.kind || "-"} status=${w.status} gross=${w.grossAmount ?? "-"} toMember=${w.amount} pool=${w.salaryPoolAmount ?? "-"} pct=${w.payoutPercentage ?? "-"} tx=${w.transactionId?.txHash || "none"} txStatus=${w.transactionId?.status || "-"}`);
+  }
+  console.log("Withdrawal info:", await getWithdrawalInfo(user._id).catch((e) => `ERROR ${e.message}`));
+
+  const logs = await CronLog.find({ title: /planV3Withdrawal/ }).sort({ createdAt: -1 }).limit(5).lean();
+  console.log("\nLast Plan V3 withdrawal logs:");
+  for (const l of logs) console.log(`  ${l.createdAt?.toISOString()} ${l.title}: ${String(l.error || "").slice(0, 300)}`);
 
   await mongoose.disconnect();
 };
