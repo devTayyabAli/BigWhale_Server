@@ -30,7 +30,8 @@ const fastTrack = require("./fastTrack");
 const salaryRankService = require("./salaryRank");
 const { getTotalRewardIncome } = require("./planV3RewardDays");
 const { getPlanV3Config } = require("./planV3");
-const { transferFunds, getAdminBlnc } = require("../helpers/web3");
+const { transferFunds, getAdminBlnc, estimateTransferNetworkFee } = require("../helpers/web3");
+const { getOwnerWallet } = require("./systemWallet.service");
 const { getWeb3 } = require("../contract/index");
 const { PLAN_V3, DEFAULT_STATUS, TRANSACTION_STATUS } = require("../config/constants");
 const { ObjectId } = require("mongoose").Types;
@@ -134,6 +135,57 @@ const releaseWithdrawal = async (withdrawalId, reason) => {
   if (res.modifiedCount) await audit(`withdrawal ${withdrawalId} released: ${reason}`);
 };
 
+// transferFunds signs every payout with this gas limit, so the owner wallet
+// must hold at least gasPrice × this much BNB or the transfer cannot be sent.
+const PAYOUT_GAS_LIMIT = 900000;
+const PAUSED_MESSAGE =
+  "Withdrawals are paused right now because the payout wallet has no BNB for the network fee. Your balance is safe. Please try again later.";
+
+/**
+ * True when the owner wallet can pay the gas for one payout. null when the
+ * chain could not be read (the transfer itself then decides).
+ */
+const hasPayoutGas = async () => {
+  try {
+    const web3 = getWeb3();
+    const owner = await getOwnerWallet().catch(() => ({ address: process.env.KGC_TOKENS_ADMIN_ADDRESS }));
+    const address = owner?.address || process.env.KGC_TOKENS_ADMIN_ADDRESS;
+    const [balance, gasPrice] = await Promise.all([web3.eth.getBalance(address), web3.eth.getGasPrice()]);
+    return BigInt(balance) >= BigInt(gasPrice) * BigInt(PAYOUT_GAS_LIMIT);
+  } catch (err) {
+    console.error("planV3Withdrawal: gas check failed:", err?.message);
+    return null;
+  }
+};
+
+/**
+ * What a withdrawal of `amount` BW would pay, before the member confirms:
+ * their rank share, the salary pool part, the network fee taken from their
+ * share, and whether payouts can run right now.
+ */
+const previewWithdrawal = async (userId, amount) => {
+  const info = await getWithdrawalInfo(userId);
+  const gross = round8(amount);
+  const { userPct, userAmount, poolAmount } = splitForRank(gross, info.rank, info.rankUserPercentages);
+  const user = await User.findById(userId).select("walletAddress").lean();
+  const [networkFee, gasOk] = await Promise.all([
+    userAmount > 0 && user?.walletAddress ? estimateTransferNetworkFee(user.walletAddress, userAmount) : 0,
+    hasPayoutGas(),
+  ]);
+  return {
+    grossAmount: gross,
+    userPercentage: userPct,
+    salaryPercentage: round8(100 - userPct),
+    userAmount,
+    poolAmount,
+    networkFee,
+    netToWallet: round8(Math.max(0, userAmount - networkFee)),
+    available: info.available,
+    paused: gasOk === false,
+    pausedMessage: gasOk === false ? PAUSED_MESSAGE : null,
+  };
+};
+
 const fail = (response, message, status = 400) => {
   response.success = false;
   response.message = message;
@@ -174,6 +226,11 @@ const createPlanV3Withdrawal = async (user, amount, response) => {
     const adminBlnc = Number(await getAdminBlnc());
     if (adminBlnc < userAmount) {
       return fail(response, "Withdrawals are temporarily unavailable. Please try again later.", 200);
+    }
+    // No BNB for gas: refuse before anything is reserved.
+    if ((await hasPayoutGas()) === false) {
+      await audit(`withdrawal refused for ${userId}: payout wallet has no BNB for gas`);
+      return fail(response, PAUSED_MESSAGE, 503);
     }
   }
 
@@ -218,6 +275,18 @@ const createPlanV3Withdrawal = async (user, amount, response) => {
     response.status = 201;
     response.data = { grossAmount: gross, userAmount, poolAmount, userPercentage: userPct };
     return response;
+  }
+
+  // Never broadcast (no transaction hash was recorded): give the income back
+  // now and tell the member, instead of leaving it reserved.
+  const sent = await Withdrawal.findById(withdrawal._id).select("transactionId").lean();
+  if (!sent?.transactionId) {
+    await releaseWithdrawal(withdrawal._id, "transfer could not be sent");
+    return fail(
+      response,
+      "Withdrawal could not be sent right now. Nothing was taken from your balance. Please try again later.",
+      503
+    );
   }
 
   // No receipt: keep it PENDING. The reconcile cron checks the chain and
@@ -280,6 +349,7 @@ module.exports = {
   splitForRank,
   getWithdrawalInfo,
   createPlanV3Withdrawal,
+  previewWithdrawal,
   reconcilePendingWithdrawals,
   finalizeWithdrawal,
 };
